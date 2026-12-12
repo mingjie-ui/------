@@ -1,0 +1,135 @@
+// zone2 识别模块：被 Evidence_Save.cpp 调用，自己不含 setup()/loop()
+// 模型实测：输入 int8 [1,128,128,3]，输出 int8 [1,6,336]，6 行 = cx,cy,w,h,c0,c1
+// 对外只有两个函数：zone2_init() 和 zone2_run()
+#include <Arduino.h>
+#include <math.h>
+#include "esp_camera.h"
+#include "esp_heap_caps.h"
+#include "img_converters.h"                    // fmt2jpg
+#include <SD_MMC.h>
+#include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
+#include "tensorflow/lite/micro/micro_interpreter.h"
+#include "tensorflow/lite/micro/schema/schema_generated.h"
+
+extern const unsigned char zone2_model_tflite[];   // zone2_model_data.cpp
+
+#define W 320
+#define H 240
+#define IN 128                                 // 模型输入边长
+#define ANCHORS 336                            // 16×16 + 8×8 + 4×4
+#define CH_BLUE 4                              // 输出第 4 行 = 类别 0
+#define CH_RED  5                              // 输出第 5 行 = 类别 1
+#define CONF_MIN 0.45f                         // 置信度门
+#define ARENA (1024 * 1024)                    // 实测 330 KB
+#define PAD ((IN - IN * H / W) / 2)            // letterbox 上下灰边 = 16
+#define IMG "/z%05u.jpg"                       // 不能带 /sdcard 前缀：SD_MMC 自己会加挂载点
+
+static tflite::MicroInterpreter* interp;
+static uint32_t shotNo;
+
+static camera_config_t cfg = {
+  .pin_pwdn = -1, .pin_reset = -1, .pin_xclk = 15,
+  .pin_sccb_sda = 4, .pin_sccb_scl = 5,
+  .pin_d7 = 16, .pin_d6 = 17, .pin_d5 = 18, .pin_d4 = 12,
+  .pin_d3 = 10, .pin_d2 = 8, .pin_d1 = 9, .pin_d0 = 11,
+  .pin_vsync = 6, .pin_href = 7, .pin_pclk = 13,
+  .xclk_freq_hz = 20000000,
+  .ledc_timer = LEDC_TIMER_0, .ledc_channel = LEDC_CHANNEL_0,
+  .pixel_format = PIXFORMAT_RGB565, .frame_size = FRAMESIZE_QVGA,
+  .jpeg_quality = 12, .fb_count = 2, .fb_location = CAMERA_FB_IN_PSRAM,
+  .grab_mode = CAMERA_GRAB_LATEST,
+};
+
+struct Box { int x0, y0, x1, y1; bool ok; };
+
+// 一个类别的最高分 anchor → 映射回 320×240（横向 ×2.5；纵向先减灰边再 ×2.5）
+static void find(const int8_t* o, int row, const TfLiteTensor* t, Box& b) {
+  int best = 0;
+  int8_t bestq = -128;
+  for (int i = 0; i < ANCHORS; i++)
+    if (o[row * ANCHORS + i] > bestq) { bestq = o[row * ANCHORS + i]; best = i; }
+  const float s = t->params.scale;
+  const int zp = t->params.zero_point;
+  b.ok = (bestq - zp) * s >= CONF_MIN;
+  float cx = (o[best] - zp) * s,              cy = (o[ANCHORS + best] - zp) * s;
+  float bw = (o[2 * ANCHORS + best] - zp) * s, bh = (o[3 * ANCHORS + best] - zp) * s;
+  b.x0 = (int)((cx - bw / 2) * W);
+  b.x1 = (int)((cx + bw / 2) * W);
+  b.y0 = (int)(((cy - bh / 2) * IN - PAD) * (float)H / (IN - 2 * PAD));
+  b.y1 = (int)(((cy + bh / 2) * IN - PAD) * (float)H / (IN - 2 * PAD));
+}
+
+static void rect(uint16_t* p, const Box& b, uint16_t c) {
+  int x0 = b.x0 < 0 ? 0 : b.x0, y0 = b.y0 < 0 ? 0 : b.y0;
+  int x1 = b.x1 > W - 1 ? W - 1 : b.x1, y1 = b.y1 > H - 1 ? H - 1 : b.y1;
+  for (int x = x0; x <= x1; x++) { p[y0 * W + x] = c; p[y1 * W + x] = c; }
+  for (int y = y0; y <= y1; y++) { p[y * W + x0] = c; p[y * W + x1] = c; }
+}
+
+void zone2_init() {
+  esp_camera_init(&cfg);
+  static tflite::MicroMutableOpResolver<17> resolver;
+  resolver.AddConv2D();                 resolver.AddDepthwiseConv2D();
+  resolver.AddAdd();                    resolver.AddMul();
+  resolver.AddSub();                    resolver.AddLogistic();
+  resolver.AddSoftmax();                resolver.AddMaxPool2D();
+  resolver.AddReshape();                resolver.AddConcatenation();
+  resolver.AddStridedSlice();           resolver.AddPad();
+  resolver.AddTranspose();              resolver.AddBatchMatMul();
+  resolver.AddResizeNearestNeighbor();  resolver.AddQuantize();
+  resolver.AddSplit();
+  uint8_t* arena = (uint8_t*)heap_caps_malloc(ARENA, MALLOC_CAP_SPIRAM);
+  interp = new tflite::MicroInterpreter(tflite::GetModel(zone2_model_tflite), resolver, arena, ARENA);
+  interp->AllocateTensors();
+}
+
+// 拍一张、推理、画框、存盘，返回蓝框中心 x（-1 = 没看到蓝区）
+int zone2_run() {
+  camera_fb_t* fb = esp_camera_fb_get();
+
+  TfLiteTensor* in = interp->input(0);
+  const int zp = in->params.zero_point;
+  const float k = (1.f / 255.f) / in->params.scale;
+  auto Q = [&](int v) { return (int8_t)constrain((int)lrintf(v * k) + zp, -128, 127); };
+  int8_t* d = in->data.int8;
+  const int sh = IN * H / W;                   // 缩放后的高度 96
+  const int8_t G = Q(128);
+  for (int i = 0; i < IN * IN; i++) d[3 * i] = d[3 * i + 1] = d[3 * i + 2] = G;
+  const uint16_t* px = (const uint16_t*)fb->buf;
+  for (int y = 0; y < sh; y++) {
+    const uint16_t* src = px + (y * H / sh) * W;
+    int8_t* o = d + ((y + PAD) * IN) * 3;
+    for (int x = 0; x < IN; x++) {
+      uint16_t p = src[x * W / IN];
+      int r = (p >> 11) & 31, g = (p >> 5) & 63, b = p & 31;
+      o[3 * x]     = Q((r << 3) | (r >> 2));
+      o[3 * x + 1] = Q((g << 2) | (g >> 4));
+      o[3 * x + 2] = Q((b << 3) | (b >> 2));
+    }
+  }
+
+  interp->Invoke();
+
+  const TfLiteTensor* out = interp->output(0);
+  Box blue, red;
+  find(out->data.int8, CH_BLUE, out, blue);
+  find(out->data.int8, CH_RED, out, red);
+
+  uint16_t* img = (uint16_t*)fb->buf;
+  if (blue.ok) rect(img, blue, 0x001F);        // 蓝框
+  if (red.ok)  rect(img, red, 0xF800);         // 红框
+
+  uint8_t* jpg = nullptr;
+  size_t jlen = 0;
+  fmt2jpg(fb->buf, fb->len, W, H, PIXFORMAT_RGB565, 80, &jpg, &jlen);
+  esp_camera_fb_return(fb);
+
+  char path[32];
+  snprintf(path, sizeof path, IMG, shotNo++);
+  File f = SD_MMC.open(path, FILE_WRITE);
+  f.write(jpg, jlen);
+  f.close();
+  free(jpg);
+
+  return blue.ok ? (blue.x0 + blue.x1) / 2 : -1;
+}

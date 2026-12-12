@@ -1,0 +1,6 @@
+{
+  "C_Cpp.files.exclude": {
+    "**/zone2_model_data.cpp": true
+  },
+  "C_Cpp.intelliSenseCacheSize": 2048
+}
