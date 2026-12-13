@@ -5,6 +5,8 @@
 // 由 zone2_detect.cpp / Move.cpp 提供；.ino 里按顺序 include，这里声明一次让本文件能独立分析
 void zone2_init();
 int zone2_run();
+void zone2_line_blue(char* buf, int n);      // "ok=1 cx=.. cy=.. w=.. h=.. conf=.."
+void zone2_line_red(char* buf, int n);
 const char* move_side(int x);
 
 File g_f;
@@ -42,7 +44,12 @@ void loop() {
     s.trim();
     if (s == "tp") {
       const char* r = move_side(zone2_run());  // 拍图 → 推理 → 存图 → 判左右
-      Serial.println(r);                        // 调试用
+      char lb[80], lr[80];
+      zone2_line_blue(lb, sizeof lb);           // 两类的类别/位置/置信度
+      zone2_line_red(lr, sizeof lr);
+      Serial.printf("blue cls=0 %s\nred  cls=1 %s\n", lb, lr);
+      g_o.printf("%lu blue cls=0 %s\n%lu red  cls=1 %s\n", millis(), lb, millis(), lr);
+      Serial.println(r);                        // 决策结果
       g_o.printf("%lu %s\n", millis(), r);
       if (!strcmp(r, "Blue_L")) { send('L', L_TIMES); send('F', LF_TIMES); }
       if (!strcmp(r, "Blue_R")) { send('R', R_TIMES); send('F', RF_TIMES); }

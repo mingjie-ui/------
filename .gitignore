@@ -1,0 +1,5 @@
+﻿# Python 缓存
+__pycache__/
+*.pyc
+# 训练产物（体积大、可重新生成）
+识别模型/weight/runs/

@@ -44,7 +44,8 @@ static camera_config_t cfg = {
   .grab_mode = CAMERA_GRAB_LATEST,
 };
 
-struct Box { int x0, y0, x1, y1; bool ok; };
+struct Box { int x0, y0, x1, y1; float conf; bool ok; };
+static Box g_blue, g_red;                      // 最近一次推理的两类结果
 
 // 把一帧 RGB565（大端存放）按 letterbox 写进模型输入张量
 static void fillInput(const camera_fb_t* fb) {
@@ -87,7 +88,8 @@ static void find(const int8_t* o, int row, const TfLiteTensor* t, float thr, Box
     if (o[row * ANCHORS + i] > bestq) { bestq = o[row * ANCHORS + i]; best = i; }
   const float s = t->params.scale;
   const int zp = t->params.zero_point;
-  b.ok = (bestq - zp) * s >= thr;
+  b.conf = (bestq - zp) * s;
+  b.ok = b.conf >= thr;
   float cx = (o[best] - zp) * s,              cy = (o[ANCHORS + best] - zp) * s;
   float bw = (o[2 * ANCHORS + best] - zp) * s, bh = (o[3 * ANCHORS + best] - zp) * s;
   b.x0 = (int)((cx - bw / 2) * W);
@@ -132,13 +134,12 @@ int zone2_run() {
   interp->Invoke();
 
   const TfLiteTensor* out = interp->output(0);
-  Box blue, red;
-  find(out->data.int8, CH_BLUE, out, CONF_BLUE, blue);
-  find(out->data.int8, CH_RED, out, CONF_RED, red);
+  find(out->data.int8, CH_BLUE, out, CONF_BLUE, g_blue);
+  find(out->data.int8, CH_RED, out, CONF_RED, g_red);
 
   uint16_t* img = (uint16_t*)fb->buf;
-  if (blue.ok) rect(img, blue, 0x001F);        // 蓝框
-  if (red.ok)  rect(img, red, 0xF800);         // 红框
+  if (g_blue.ok) rect(img, g_blue, 0x001F);    // 蓝框
+  if (g_red.ok)  rect(img, g_red, 0xF800);     // 红框
 
   uint8_t* jpg = nullptr;
   size_t jlen = 0;
@@ -152,5 +153,15 @@ int zone2_run() {
   f.close();
   free(jpg);
 
-  return blue.ok ? (blue.x0 + blue.x1) / 2 : -1;
+  return g_blue.ok ? (g_blue.x0 + g_blue.x1) / 2 : -1;
 }
+
+// 把一类结果格式化成一整行：类别由调用方标注，这里给位置和置信度
+static void fmt(const Box& b, char* buf, int n) {
+  if (!b.ok) { snprintf(buf, n, "ok=0 cx=-1 cy=-1 w=-1 h=-1 conf=%.3f", b.conf); return; }
+  snprintf(buf, n, "ok=1 cx=%d cy=%d w=%d h=%d conf=%.3f",
+           (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, b.x1 - b.x0, b.y1 - b.y0, b.conf);
+}
+
+void zone2_line_blue(char* buf, int n) { fmt(g_blue, buf, n); }
+void zone2_line_red(char* buf, int n)  { fmt(g_red,  buf, n); }
