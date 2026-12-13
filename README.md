@@ -192,3 +192,40 @@ while (1) {
 ```
 
 `PS2_ESP32_PollR1()` 使用 DWT 周期计数器生成 PS2 时序延时；按约 10 ms 周期轮询即可。
+
+---
+
+## 9. ESP32 底盘指令控制
+
+`END/Chassis_Command.c/.h` 是 STM32F103C8T6 + HAL 的 USART2 接收模块，复用参考底盘代码的 `Chassis_Drive()` / `Chassis_Stop()` 接口。USART2 配置为 **115200、8N1**，ESP32 TX 接 STM32 PA3（USART2_RX），并连接共地。
+
+| USART2 收到的整行 | 动作 |
+|---|---|
+| `L\n` | 原地左转 |
+| `R\n` | 原地右转 |
+| `F\n` | 向前行驶 |
+
+参考底盘实现中，`Chassis_Drive()` 的正 `right_turn` 表示顺时针，因此左转使用负旋转量。电机占空比上限沿用参考代码的 **40%**。指令每次收到后持续执行；超过 300 ms 未收到新指令，或收到无效的非空行时停车。ESP32 当前每 100 ms 重发动作字符，能够保持动作持续并满足超时保护。
+
+### 接入主循环
+
+将 `END/Chassis_Command.c/.h` 加入 STM32 HAL 工程，并确保工程中包含参考仓库的 `chassis.c/.h`、`motor.c/.h`。在 USART2 和电机完成初始化后启动模块，在主循环持续轮询：
+
+```c
+#include "Chassis_Command.h"
+#include "usart.h"
+
+/* MX_USART2_UART_Init() 与 Motor_Init() 已完成 */
+if (END_ChassisCommand_Init(&huart2) != HAL_OK) {
+    Error_Handler();
+}
+
+while (1) {
+    const HAL_StatusTypeDef status = END_ChassisCommand_Poll();
+    if ((status != HAL_OK) && (status != HAL_TIMEOUT)) {
+        Error_Handler();
+    }
+}
+```
+
+`END_ChassisCommand_Poll()` 每次最多等待 1 ms 接收一个字节；正常无数据时返回 `HAL_TIMEOUT`，这是轮询中的预期状态。
