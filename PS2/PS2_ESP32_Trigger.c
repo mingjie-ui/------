@@ -67,21 +67,15 @@ static bool ps2_packet_is_valid(const uint8_t packet[9])
     return known_mode && packet[2] == 0x5AU;
 }
 
-bool PS2_ESP32_Init(void)
+void PS2_ESP32_Init(void)
 {
     GPIO_InitTypeDef gpio = {0};
 
     s_cycles_per_us = HAL_RCC_GetHCLKFreq() / 1000000U;
-    if (s_cycles_per_us == 0U) {
-        return false;
-    }
 
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CYCCNT = 0U;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-    if ((DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0U) {
-        return false;
-    }
 
     __HAL_RCC_GPIOA_CLK_ENABLE();
     __HAL_RCC_AFIO_CLK_ENABLE();
@@ -103,7 +97,6 @@ bool PS2_ESP32_Init(void)
     HAL_GPIO_Init(GPIOA, &gpio);
 
     s_r1_was_pressed = false;
-    return true;
 }
 
 bool PS2_ESP32_PollR1(void)

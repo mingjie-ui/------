@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 
-bool PS2_ESP32_Init(void);
+void PS2_ESP32_Init(void);
 bool PS2_ESP32_PollR1(void);
 
 #endif

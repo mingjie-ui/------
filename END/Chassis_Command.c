@@ -40,11 +40,6 @@ static void END_Stop(uint32_t now)
 
 static void END_ExecuteLine(uint32_t now)
 {
-  if (!s_line_has_command)
-  {
-    return;
-  }
-
   if (s_line_invalid)
   {
     END_Stop(now);
@@ -125,11 +120,6 @@ static void END_UpdateChassis(uint32_t now)
 
 HAL_StatusTypeDef END_ChassisCommand_Init(UART_HandleTypeDef *uart)
 {
-  if ((uart == NULL) || (uart->Instance != USART2))
-  {
-    return HAL_ERROR;
-  }
-
   s_uart = uart;
   s_motion = END_MOTION_STOP;
   s_last_command_ms = HAL_GetTick();
@@ -144,11 +134,6 @@ HAL_StatusTypeDef END_ChassisCommand_Poll(void)
   uint8_t byte;
   uint32_t now;
   HAL_StatusTypeDef status;
-
-  if (s_uart == NULL)
-  {
-    return HAL_ERROR;
-  }
 
   status = HAL_UART_Receive(s_uart, &byte, 1U, END_UART_POLL_TIMEOUT_MS);
   now = HAL_GetTick();
