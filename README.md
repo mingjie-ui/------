@@ -150,3 +150,45 @@ $sk = "D:\乙组算法重写\识别模型\zone2_detect"
 & $cli compile --fqbn $fqbn $sk
 & $cli upload -p COM4 --fqbn $fqbn $sk
 ```
+
+---
+
+## 8. STM32F103C8T6 手柄触发 ESP32 拍照
+
+`PS2/PS2_ESP32_Trigger.c/.h` 是 STM32F1 HAL 侧代码。它按资料中的接线读取 PS2 数字模式数据，并在 R1 每次从松开变为按下时返回一次事件，避免按住期间重复发送。
+
+### 接线与串口
+
+| 用途 | STM32F103C8T6 引脚 |
+|---|---|
+| PS2 CLK / ATT / CMD / DAT | PA11 / PA12 / PA13 / PA14 |
+| STM32 USART2_TX → ESP32 UART1_RX | PA2 → GPIO44 |
+| 共地 | STM32 GND 与 ESP32 GND 相连 |
+
+USART2 在 CubeMX 中配置为 **115200、8 数据位、无校验、1 停止位**。PA13/PA14 同时是 SWDIO/SWCLK；该示例为匹配资料接线会关闭 SWD。若需要 ST-Link 在线调试，请把 PS2 的 CMD、DAT 改接到其他空闲 GPIO，并同步修改源文件中的引脚定义及初始化。
+
+### 接入 `main.c`
+
+将 `.c/.h` 加入 STM32 HAL 工程，并在 `MX_USART2_UART_Init()` 后初始化。主循环调用 `PS2_ESP32_PollR1()`，事件成立时发带换行符的 `tp\n`（ESP32 端按 `\n` 分帧）：
+
+```c
+#include "PS2_ESP32_Trigger.h"
+#include "usart.h"
+
+/* MX_GPIO_Init() 和 MX_USART2_UART_Init() 已由 CubeMX 生成 */
+if (!PS2_ESP32_Init()) {
+    Error_Handler();
+}
+
+while (1) {
+    if (PS2_ESP32_PollR1()) {
+        static uint8_t command[] = {'t', 'p', '\n'};
+        if (HAL_UART_Transmit(&huart2, command, sizeof(command), 100U) != HAL_OK) {
+            Error_Handler();
+        }
+    }
+    HAL_Delay(10U);
+}
+```
+
+`PS2_ESP32_PollR1()` 使用 DWT 周期计数器生成 PS2 时序延时；按约 10 ms 周期轮询即可。
