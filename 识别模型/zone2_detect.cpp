@@ -26,6 +26,8 @@ extern const unsigned char zone2_model_tflite[];   // zone2_model_data.cpp
 #define PAD ((IN - IN * H / W) / 2)            // letterbox 上下灰边 = 16
 #define IMG "/z%05u.jpg"                       // 不能带 /sdcard 前缀
 
+// 摄像头左右镜像修正
+#define MIRROR_H 1
 static tflite::MicroInterpreter* interp;
 static uint32_t shotNo;
 
@@ -95,6 +97,12 @@ static void rect(uint16_t* p, const Box& b, uint16_t c) {
 
 void zone2_init() {
   esp_camera_init(&cfg);
+  
+  sensor_t* s = esp_camera_sensor_get();
+  if (s) {
+    s->set_hmirror(s, MIRROR_H);           // 左右镜像修正（见文件头 MIRROR_H 说明）
+  }
+
   static tflite::MicroMutableOpResolver<17> resolver;
   resolver.AddConv2D();                 resolver.AddDepthwiseConv2D();
   resolver.AddAdd();                    resolver.AddMul();
