@@ -58,15 +58,23 @@ static void fillInput(const camera_fb_t* fb) {
   for (int i = 0; i < IN * IN; i++) d[3 * i] = d[3 * i + 1] = d[3 * i + 2] = G;
   const uint8_t* px = (const uint8_t*)fb->buf;
   for (int y = 0; y < sh; y++) {
-    const uint8_t* srow = px + (size_t)(y * H / sh) * W * 2;
+    const int sy0 = y * H / sh, sy1 = (y + 1) * H / sh;
     int8_t* o = d + ((y + PAD) * IN) * 3;
     for (int x = 0; x < IN; x++) {
-      const uint8_t* p = srow + (size_t)(x * W / IN) * 2;
-      uint16_t v = (uint16_t)((p[0] << 8) | p[1]);       // 大端
-      int r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
-      o[3 * x]     = Q((r << 3) | (r >> 2));
-      o[3 * x + 1] = Q((g << 2) | (g >> 4));
-      o[3 * x + 2] = Q((b << 3) | (b >> 2));
+      const int sx0 = x * W / IN, sx1 = (x + 1) * W / IN;
+      int R = 0, G = 0, B = 0, n = 0;
+      for (int yy = sy0; yy < sy1; yy++) {
+        const uint8_t* srow = px + (size_t)yy * W * 2;
+        for (int xx = sx0; xx < sx1; xx++) {
+          const uint8_t* p = srow + (size_t)xx * 2;
+          uint16_t v = (uint16_t)((p[0] << 8) | p[1]);     // 大端
+          R += (v >> 11) & 31; G += (v >> 5) & 63; B += v & 31; n++;
+        }
+      }
+      const int r = (R * 255 / n / 31), g = (G * 255 / n / 63), b = (B * 255 / n / 31);
+      o[3 * x]     = Q(r);
+      o[3 * x + 1] = Q(g);
+      o[3 * x + 2] = Q(b);
     }
   }
 }
