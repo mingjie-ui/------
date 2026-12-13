@@ -1,6 +1,6 @@
 // zone2 识别模块：被 Evidence_Save.cpp 调用，自己不含 setup()/loop()
 // 模型实测：输入 int8 [1,128,128,3]，输出 int8 [1,6,336]，6 行 = cx,cy,w,h,c0,c1
-// 对外只有两个函数：zone2_init() 和 zone2_run()
+// 预处理/阈值对齐旧版实测参数：RGB565 大端、letterbox 灰边 114、蓝 0.35 / 红 0.45
 #include <Arduino.h>
 #include <math.h>
 #include "esp_camera.h"
@@ -17,12 +17,14 @@ extern const unsigned char zone2_model_tflite[];   // zone2_model_data.cpp
 #define H 240
 #define IN 128                                 // 模型输入边长
 #define ANCHORS 336                            // 16×16 + 8×8 + 4×4
-#define CH_BLUE 4                              // 输出第 4 行 = 类别 0
-#define CH_RED  5                              // 输出第 5 行 = 类别 1
-#define CONF_MIN 0.45f                         // 置信度门
+#define CH_BLUE 4                              // 输出第 4 行 = 类别 0（蓝）
+#define CH_RED  5                              // 输出第 5 行 = 类别 1（红）
+#define CONF_BLUE 0.35f                        // 旧版实测：蓝类 0.35
+#define CONF_RED  0.45f                        // 旧版实测：红类 0.45
+#define GRAY 114                               // ultralytics letterbox 灰边
 #define ARENA (1024 * 1024)                    // 实测 330 KB
 #define PAD ((IN - IN * H / W) / 2)            // letterbox 上下灰边 = 16
-#define IMG "/z%05u.jpg"                       // 不能带 /sdcard 前缀：SD_MMC 自己会加挂载点
+#define IMG "/z%05u.jpg"                       // 不能带 /sdcard 前缀
 
 static tflite::MicroInterpreter* interp;
 static uint32_t shotNo;
@@ -42,15 +44,40 @@ static camera_config_t cfg = {
 
 struct Box { int x0, y0, x1, y1; bool ok; };
 
+// 把一帧 RGB565（大端存放）按 letterbox 写进模型输入张量
+static void fillInput(const camera_fb_t* fb) {
+  TfLiteTensor* in = interp->input(0);
+  const int zp = in->params.zero_point;
+  const float k = (1.f / 255.f) / in->params.scale;
+  auto Q = [&](int v) { return (int8_t)constrain((int)lrintf(v * k) + zp, -128, 127); };
+  int8_t* d = in->data.int8;
+  const int sh = IN * H / W;
+  const int8_t G = Q(GRAY);
+  for (int i = 0; i < IN * IN; i++) d[3 * i] = d[3 * i + 1] = d[3 * i + 2] = G;
+  const uint8_t* px = (const uint8_t*)fb->buf;
+  for (int y = 0; y < sh; y++) {
+    const uint8_t* srow = px + (size_t)(y * H / sh) * W * 2;
+    int8_t* o = d + ((y + PAD) * IN) * 3;
+    for (int x = 0; x < IN; x++) {
+      const uint8_t* p = srow + (size_t)(x * W / IN) * 2;
+      uint16_t v = (uint16_t)((p[0] << 8) | p[1]);       // 大端
+      int r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
+      o[3 * x]     = Q((r << 3) | (r >> 2));
+      o[3 * x + 1] = Q((g << 2) | (g >> 4));
+      o[3 * x + 2] = Q((b << 3) | (b >> 2));
+    }
+  }
+}
+
 // 一个类别的最高分 anchor → 映射回 320×240（横向 ×2.5；纵向先减灰边再 ×2.5）
-static void find(const int8_t* o, int row, const TfLiteTensor* t, Box& b) {
+static void find(const int8_t* o, int row, const TfLiteTensor* t, float thr, Box& b) {
   int best = 0;
   int8_t bestq = -128;
   for (int i = 0; i < ANCHORS; i++)
     if (o[row * ANCHORS + i] > bestq) { bestq = o[row * ANCHORS + i]; best = i; }
   const float s = t->params.scale;
   const int zp = t->params.zero_point;
-  b.ok = (bestq - zp) * s >= CONF_MIN;
+  b.ok = (bestq - zp) * s >= thr;
   float cx = (o[best] - zp) * s,              cy = (o[ANCHORS + best] - zp) * s;
   float bw = (o[2 * ANCHORS + best] - zp) * s, bh = (o[3 * ANCHORS + best] - zp) * s;
   b.x0 = (int)((cx - bw / 2) * W);
@@ -87,33 +114,13 @@ void zone2_init() {
 int zone2_run() {
   camera_fb_t* fb = esp_camera_fb_get();
 
-  TfLiteTensor* in = interp->input(0);
-  const int zp = in->params.zero_point;
-  const float k = (1.f / 255.f) / in->params.scale;
-  auto Q = [&](int v) { return (int8_t)constrain((int)lrintf(v * k) + zp, -128, 127); };
-  int8_t* d = in->data.int8;
-  const int sh = IN * H / W;                   // 缩放后的高度 96
-  const int8_t G = Q(128);
-  for (int i = 0; i < IN * IN; i++) d[3 * i] = d[3 * i + 1] = d[3 * i + 2] = G;
-  const uint16_t* px = (const uint16_t*)fb->buf;
-  for (int y = 0; y < sh; y++) {
-    const uint16_t* src = px + (y * H / sh) * W;
-    int8_t* o = d + ((y + PAD) * IN) * 3;
-    for (int x = 0; x < IN; x++) {
-      uint16_t p = src[x * W / IN];
-      int r = (p >> 11) & 31, g = (p >> 5) & 63, b = p & 31;
-      o[3 * x]     = Q((r << 3) | (r >> 2));
-      o[3 * x + 1] = Q((g << 2) | (g >> 4));
-      o[3 * x + 2] = Q((b << 3) | (b >> 2));
-    }
-  }
-
+  fillInput(fb);
   interp->Invoke();
 
   const TfLiteTensor* out = interp->output(0);
   Box blue, red;
-  find(out->data.int8, CH_BLUE, out, blue);
-  find(out->data.int8, CH_RED, out, red);
+  find(out->data.int8, CH_BLUE, out, CONF_BLUE, blue);
+  find(out->data.int8, CH_RED, out, CONF_RED, red);
 
   uint16_t* img = (uint16_t*)fb->buf;
   if (blue.ok) rect(img, blue, 0x001F);        // 蓝框
