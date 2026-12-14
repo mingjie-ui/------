@@ -12,11 +12,11 @@ const char* move_side(int x);
 File g_f;
 File g_o;                                    // 出站日志（识别结果 + 发出的指令）
 
-#define L_TIMES  5            // ← 你填：Blue_L 时 L 发几次
-#define LF_TIMES 50            // ← 你填：之后 F 发几次
-#define R_TIMES  5            // ← 你填：Blue_R 时 R 发几次
-#define RF_TIMES 50            // ← 你填：之后 F 发几次
-#define STEP_MS  100          // 每条间隔 100 ms
+#define L_TIMES  90            // ← 你填：Blue_L 时 L 发几次
+#define LF_TIMES 900            // ← 你填：之后 F 发几次
+#define R_TIMES  90            // ← 你填：Blue_R 时 R 发几次
+#define RF_TIMES 900            // ← 你填：之后 F 发几次
+#define STEP_MS  7          // 每条间隔  ms
 
 // 发 n 条指令，每 STEP_MS 一条
 static void send(char c, int n) {
@@ -54,7 +54,13 @@ void loop() {
       if (!strcmp(r, "Blue_L")) { send('L', L_TIMES); send('F', LF_TIMES); }
       if (!strcmp(r, "Blue_R")) { send('R', R_TIMES); send('F', RF_TIMES); }
       g_o.flush();                              // 整轮一次落盘
-    } else {
+    while (Serial1.available()) {
+    String q = Serial1.readStringUntil('\n');
+    q.trim();
+    if (q != "tp") { g_f.println(q); g_f.flush(); Serial1.print("OK\r\n"); }
+      }
+    }  
+    else {
       g_f.println(s);                           // ② 存
       g_f.flush();                              //    flush 才是"存好"
       Serial1.print("OK\r\n");                  // ③ 回
