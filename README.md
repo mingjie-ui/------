@@ -1,4 +1,4 @@
-# 乙组算法重写 —— 视觉识别 + 决策 + 上下位机联动
+# 乙组算法—— 视觉识别 + 决策 + 上下位机联动
 
 ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理 → 识别蓝区/红区并画框存卡 → 按结果直接给 STM32 发行进指令字。**不需要连电脑**。
 
@@ -19,7 +19,7 @@ ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理
 
 **职责边界（重要）**：
 
-- `zone2_detect.cpp` **不知道"左右"这回事**，它只报告蓝框中心的 x 坐标（`-1` = 没看到蓝区）。
+- `zone2_detect.cpp` 报告蓝框中心的 x 坐标（`-1` = 没看到蓝区）。
 - `Move.cpp` 拿到 x，判 `x < 160` 记 `Blue_L`，否则 `Blue_R`，`-1` 返回 `None`。
 - `Evidence_Save.cpp` 按结果发指令字。
 - 三个文件都在 ESP32 上，决策不经过 PC。
@@ -42,7 +42,7 @@ ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理
 
 ## 3. 模型规格
 
-**模型来源（2026-12-13 本机重训）**：`weight/best.pt` → ultralytics int8 导出（`export_int8_from_pt.py` 同款调用）→ `fix_depthwise.py` → `weight/zone2_lit.tflite`（2,897,904 B）→ `pack_model.py` → `zone2_model_data.cpp`。完整环境与命令见第 10 节。
+**模型来源**：`weight/best.pt` → ultralytics int8 导出（`export_int8_from_pt.py` 同款调用）→ `fix_depthwise.py` → `weight/zone2_lit.tflite`（2,897,904 B）→ `pack_model.py` → `zone2_model_data.cpp`。完整环境与命令见第 10 节。
 
 | 项 | 值 |
 |---|---|
