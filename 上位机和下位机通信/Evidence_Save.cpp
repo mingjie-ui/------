@@ -13,9 +13,9 @@ File g_f;
 File g_o;                                    // 出站日志（识别结果 + 发出的指令）
 
 #define L_TIMES  90            // ← 你填：Blue_L 时 L 发几次
-#define LF_TIMES 900            // ← 你填：之后 F 发几次
+#define LF_TIMES 700            // ← 你填：之后 F 发几次
 #define R_TIMES  90            // ← 你填：Blue_R 时 R 发几次
-#define RF_TIMES 900            // ← 你填：之后 F 发几次
+#define RF_TIMES 700            // ← 你填：之后 F 发几次
 #define STEP_MS  7          // 每条间隔  ms
 
 // 发 n 条指令，每 STEP_MS 一条
