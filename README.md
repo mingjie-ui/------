@@ -22,7 +22,7 @@ ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理
 | 目录 | 文件 | 行数 | 跑在哪 | 干什么 |
 |---|---|---|---|---|
 | `ESP32/识别模型/` | `zone2_detect.cpp` | 167 | ESP32 | 相机、推理、画框、存图、输出两类检测结果。对外 `zone2_init()`、`zone2_run()`、`zone2_line_blue/red()` |
-| `ESP32/识别模型/` | `detect.py` | 327 | **PC（可选）** | 同一模型的 PC 版推理，读板子拍的 `z*.jpg` 出框与左右判定。**不进固件**，用于答辩演示 / 板端对照 |
+| `ESP32/识别模型/` | `detect.py` | 85 | **PC（可选）** | 同一模型的 PC 版推理，读板子拍的 `z*.jpg` 出框与左右判定。**不进固件**，用于答辩演示 / 板端对照 |
 | `ESP32/上位机和下位机通信/` | `Evidence_Save.cpp` | 102 | ESP32 | **主程序**：串口收发、`tp` / `hi` / 运行日志处理、发指令 |
 | `ESP32/决策方案/` | `Move.cpp` | 8 | ESP32 | **决策**：`move_side(x)` 判蓝区在左还是右->小车往左还是往右 |
 | `STM32/Core/` | `Inc/` + `Src/` | — | STM32 | 参考仓库 `robocon/work/Core` 的固件源码 + 双模式改动（`control.c`：CH10 模式切换 / CH12 KEY2；`main.c` 主循环；`sbus.c` SBUS 解析） |
@@ -57,12 +57,14 @@ ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理
 
 ## 3. 模型规格
 
-**模型来源**：当前固件打包的是重训版 `weight/zone2_yolov8n_128_best.pt` → int8 导出 + `fix_depthwise.py` → `weight/zone2_yolov8n_128_int8.tflite`（3,222,605 B）→ `pack_model.py` → `zone2_model_data.cpp`。仓库只保留这一套模型。完整环境与命令见第 10 节。
+**模型来源（2026-12-13 本机重训）**：`weight/best.pt` → ultralytics int8 导出（`export_int8_from_pt.py` 同款调用）→ `fix_depthwise.py` → `weight/zone2_lit.tflite`（2,897,904 B）→ `pack_model.py` → `zone2_model_data.cpp`。完整环境与命令见第 10 节。
 
 | 项 | 值 |
 |---|---|
-| 模型 | `zone2_yolov8n_128_best.pt`（6,200,746 B），类别 `blue_zone` / `red_zone`，imgsz=128 |
-| 模型文件 | `zone2_yolov8n_128_int8.tflite`（3,222,605 B）→ `zone2_model_data.cpp`（16.7 MB 文本） |
+| 训练数据 | `dataset/zone2_lit`（1358 训练 / 205 验证） |
+| 训练配置 | imgsz=128、45 epochs、batch=8、amp=False，耗时 **17.3 分钟**（MX250） |
+| 验证集成绩 | **mAP50 = 0.9821**、mAP50-95 = 0.9136、精确率 0.9302、召回 0.9861 |
+| 模型文件 | `weight/best.pt`（5,418,906 B）→ `zone2_model_data.cpp`（15.2 MB 文本） |
 
 | 项 | 值 |
 |---|---|
@@ -410,15 +412,14 @@ $py 训练与导出\export_int8_from_pt.py `
 
 ```
 weight/
-├─ zone2_yolov8n_128_best.pt     训练产物（当前模型）
-├─ zone2_yolov8n_128_int8.tflite 导出的 int8 模型
-├─ *_full.tflite                 手术前中间件（生成物）
-├─ runs/                        训练日志与 checkpoint（生成物）
-├─ dataset/                     数据集（需自行放入，见下）
-└─ 训练与导出/                   四个脚本
+├─ best.pt              训练产物
+├─ yolo11n.pt           迁移学习起点（官方预训练权重）
+├─ zone2_lit.tflite     导出的 int8 模型
+├─ zone2_lit_full.tflite  手术前中间件（生成物）
+├─ runs/                训练日志与 checkpoint（生成物）
+├─ dataset/             数据集（需自行放入，见下）
+└─ 训练与导出/          四个脚本
 ```
-
-> 重新训练时才需要 `yolo11n.pt`（官方预训练起点），未随仓库保存，训练前放到 `weight/` 或让 ultralytics 自动下载。
 
 **数据集**：`train_lit.py` 默认读 `weight/dataset/zone2_lit`（1358 训练 / 205 验证，含 `data.yaml`）。要完整复现，把原数据集复制到这里；只做推理则不需要。
 
