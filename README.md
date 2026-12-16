@@ -42,12 +42,11 @@ ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理
 
 ## 3. 模型规格
 
-**模型来源**：当前固件打包的是重训版 `weight/zone2_yolov8n_128_best.pt` → int8 导出 + `fix_depthwise.py` → `weight/zone2_yolov8n_128_int8.tflite`（3,222,605 B）→ `pack_model.py` → `zone2_model_data.cpp`。旧版权重 `best.pt` / `zone2_lit.tflite`（2,897,904 B）仍留在 `weight/` 备查。完整环境与命令见第 10 节。
+**模型来源**：当前固件打包的是重训版 `weight/zone2_yolov8n_128_best.pt` → int8 导出 + `fix_depthwise.py` → `weight/zone2_yolov8n_128_int8.tflite`（3,222,605 B）→ `pack_model.py` → `zone2_model_data.cpp`。仓库只保留这一套模型。完整环境与命令见第 10 节。
 
 | 项 | 值 |
 |---|---|
-| 当前打包模型 | `zone2_yolov8n_128_best.pt`（6,200,746 B），类别 `blue_zone` / `red_zone`，imgsz=128 |
-| 旧版模型记录 | `zone2_lit`：1358 训练 / 205 验证，45 epochs、batch=8、amp=False、17.3 分钟（MX250），mAP50 = 0.9821 |
+| 模型 | `zone2_yolov8n_128_best.pt`（6,200,746 B），类别 `blue_zone` / `red_zone`，imgsz=128 |
 | 模型文件 | `zone2_yolov8n_128_int8.tflite`（3,222,605 B）→ `zone2_model_data.cpp`（16.7 MB 文本） |
 
 | 项 | 值 |
@@ -334,8 +333,8 @@ while (1) {
 ### 10.3 流水线（训练 + 导出 + 手术 + 打包，3 条命令，全默认参数）
 
 ```powershell
-cd D:\乙组算法重写\识别模型\weight
-$py = D:\robot_vision\.venv\Scripts\python.exe
+cd E:\Robot_Vision_Redo\识别模型\weight
+$py = E:\robot_vision\.venv\Scripts\python.exe
 
 $py 训练与导出\train_lit.py --epochs 45     # ① 训练 → runs/zone2_lit/weights/best.pt
 $py 训练与导出\fix_depthwise.py             # ② 手术 → zone2_lit_full.tflite → zone2_lit.tflite
@@ -356,14 +355,15 @@ $py 训练与导出\export_int8_from_pt.py `
 
 ```
 weight/
-├─ best.pt              训练产物
-├─ yolo11n.pt           迁移学习起点（官方预训练权重）
-├─ zone2_lit.tflite     导出的 int8 模型
-├─ zone2_lit_full.tflite  手术前中间件（生成物）
-├─ runs/                训练日志与 checkpoint（生成物）
-├─ dataset/             数据集（需自行放入，见下）
-└─ 训练与导出/          四个脚本
+├─ zone2_yolov8n_128_best.pt     训练产物（当前模型）
+├─ zone2_yolov8n_128_int8.tflite 导出的 int8 模型
+├─ *_full.tflite                 手术前中间件（生成物）
+├─ runs/                        训练日志与 checkpoint（生成物）
+├─ dataset/                     数据集（需自行放入，见下）
+└─ 训练与导出/                   四个脚本
 ```
+
+> 重新训练时才需要 `yolo11n.pt`（官方预训练起点），未随仓库保存，训练前放到 `weight/` 或让 ultralytics 自动下载。
 
 **数据集**：`train_lit.py` 默认读 `weight/dataset/zone2_lit`（1358 训练 / 205 验证，含 `data.yaml`）。要完整复现，把原数据集复制到这里；只做推理则不需要。
 
