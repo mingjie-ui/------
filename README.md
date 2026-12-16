@@ -145,13 +145,17 @@ ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理
 `arduino-cli.exe` 就在 `识别模型/` 下。
 
 ```powershell
-$cli = "D:\乙组算法重写\识别模型\arduino-cli.exe"
+$env:ARDUINO_DIRECTORIES_DATA = "E:\tools\arduino-data"   # esp32 core / 库装在这里
+$cli = "E:\Robot_Vision_Redo\识别模型\arduino-cli.exe"
 $fqbn = "esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=opi,FlashSize=16M,PartitionScheme=custom"
-$sk = "D:\乙组算法重写\识别模型\zone2_detect"
+$sk = "E:\Robot_Vision_Redo\识别模型\zone2_detect"
 
-& $cli compile --fqbn $fqbn $sk
-& $cli upload -p COM4 --fqbn $fqbn $sk
+& $cli compile --fqbn $fqbn --build-path E:\Robot_Vision_Redo_build $sk
+& $cli upload -p COM9 --fqbn $fqbn --build-path E:\Robot_Vision_Redo_build $sk
 ```
+
+`-p` 后面换成板子枚举出来的 COM 口（原生 USB 口，`USB 串行设备 (COMx)`）。
+`--build-path` 放在仓库外，编译产物不会弄脏仓库。
 
 ---
 

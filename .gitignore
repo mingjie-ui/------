@@ -1,0 +1,6 @@
+# detect.py 默认输出目录
+runs/
+__pycache__/
+
+# 备份文件
+*.bak
