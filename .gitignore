@@ -6,7 +6,7 @@ __pycache__/
 runs/
 
 # 训练产物（体积大、可重新生成）
-识别模型/weight/runs/
+ESP32/识别模型/weight/runs/
 
 # 备份文件
 *.bak

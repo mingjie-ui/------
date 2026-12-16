@@ -1,19 +1,34 @@
 # 乙组算法—— 视觉识别 + 决策 + 上下位机联动
 
-ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理 → 识别蓝区/红区并画框存卡 → 按结果直接给 STM32 发行进指令字。**不需要连电脑**。
+ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理 → 识别蓝区/红区并画框存卡 → 按结果直接给 STM32 发行进指令字。**不需要连电脑**。STM32 由遥控 SWF（CH10）在「遥控 / ESP32」两模式间切换，ESP32 模式下按 KEY2 才发 `tp`（见第 8 节）。
 
 ---
 
 ## 1. 文件职责
 
+两个顶层目录按**烧到哪个芯片**分开：
+
+```
+乙组算法重写/
+├─ ESP32/   ← 烧到 ESP32 的代码
+│  ├─ 识别模型/
+│  ├─ 上位机和下位机通信/
+│  └─ 决策方案/
+└─ STM32/   ← 烧到 STM32 的代码
+   ├─ Core/   参考仓库 robocon/work 的固件源码 + 双模式改动（Inc + Src）
+   └─ END/    ESP32 链路：心跳 / tp / 指令 / 运行日志
+```
+
 | 目录 | 文件 | 行数 | 跑在哪 | 干什么 |
 |---|---|---|---|---|
-| `识别模型/` | `zone2_detect.cpp` | 167 | ESP32 | 相机、推理、画框、存图、输出两类检测结果。对外 `zone2_init()`、`zone2_run()`、`zone2_line_blue/red()` |
-| `识别模型/` | `detect.py` | 327 | **PC（可选）** | 同一模型的 PC 版推理，读板子拍的 `z*.jpg` 出框与左右判定。**不进固件**，用于答辩演示 / 板端对照 |
-| `上位机和下位机通信/` | `Evidence_Save.cpp` | 69 | ESP32 | **主程序**：串口收发、`tp` 分支、发指令 |
-| `决策方案/` | `Move.cpp` | 8 | ESP32 | **决策**：`move_side(x)` 判蓝区在左还是右->小车往左还是往右 |
+| `ESP32/识别模型/` | `zone2_detect.cpp` | 167 | ESP32 | 相机、推理、画框、存图、输出两类检测结果。对外 `zone2_init()`、`zone2_run()`、`zone2_line_blue/red()` |
+| `ESP32/识别模型/` | `detect.py` | 327 | **PC（可选）** | 同一模型的 PC 版推理，读板子拍的 `z*.jpg` 出框与左右判定。**不进固件**，用于答辩演示 / 板端对照 |
+| `ESP32/上位机和下位机通信/` | `Evidence_Save.cpp` | 102 | ESP32 | **主程序**：串口收发、`tp` / `hi` / 运行日志处理、发指令 |
+| `ESP32/决策方案/` | `Move.cpp` | 8 | ESP32 | **决策**：`move_side(x)` 判蓝区在左还是右->小车往左还是往右 |
+| `STM32/Core/` | `Inc/` + `Src/` | — | STM32 | 参考仓库 `robocon/work/Core` 的固件源码 + 双模式改动（`control.c`：CH10 模式切换 / CH12 KEY2；`main.c` 主循环；`sbus.c` SBUS 解析） |
+| `STM32/END/` | `Chassis_Command.c/.h` | — | STM32 | ESP32 链路：心跳 `hi`、`tp`、`L/R/F` 指令、运行日志 `L/R/F/S` |
 
-`识别模型/zone2_detect/` 是编译目录：`zone2_detect.ino` 按顺序把三个 `.cpp` 和 `zone2_model_data.cpp` include 成一个编译单元（Arduino 只编译 sketch 目录内的文件）。
+`ESP32/识别模型/zone2_detect/` 是编译目录：`zone2_detect.ino` 按顺序把三个 `.cpp` 和 `zone2_model_data.cpp` include 成一个编译单元（Arduino 只编译 sketch 目录内的文件）。
 
 `detect.py` 是**整条链路的 PC 镜像**：同一个模型、同样的 letterbox（imgsz=128、面积平均缩放、灰边 114）、同样的 `x<160` 判左右规则，用来验证板端 int8 推理的结论是否一致。
 
@@ -74,8 +89,9 @@ ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理
 
 | 收到 | 动作 | 回复 |
 |---|---|---|
-| `tp` | 拍一张：推理 → 画框 → 存图 → **判左右 → 发指令** | — |
-| 其他任意行 | 追加到 `/sdcard/rec.log`，`flush()` | `OK\r\n`（经 UART1 回下位机） |
+| `tp` | **有效 tp**：追加到 `/sdcard/rec.log` → 拍一张：推理 → 画框 → 存图 → **判左右 → 发指令**；**整轮做完才回 `OK`**（STM32 收到后恢复心跳）；处理期间串口里积压的其余 `tp` 全部丢弃（不执行、不存卡） | `OK\r\n`（处理完后） |
+| `hi` | 心跳：**不写 rec.log**；累计 100 条或遇到其他行时写一条 `毫秒 hi*次数` 到 `/sdcard/hb.log`（时间戳取这一批最后一条） | `OK\r\n` |
+| 其他任意行 | 追加到 `/sdcard/rec.log`，`flush()`（= STM32 运行日志 `L/R/F/S`） | `OK\r\n` |
 
 ### `tp` 之后 ESP32 → PC（USB）与 `/sdcard/out.log` 的输出
 
@@ -108,7 +124,7 @@ Blue_R
 | 写 SD 卡 | 22 ms |
 | **合计** | **1156 ms** |
 
-一次 `tp` ≈ 1.2 s；若判出方向，再加 5.5 s 发指令（55 条 × 100 ms）。
+一次 `tp` ≈ 1.2 s；若判出方向，再加约 6.9 s 发指令（90+900 条 × 7 ms）。
 
 > 推理 1.06 s 偏慢：固件里 `esp_nn_depthwise_conv_s8_opt` 已链接，但**普通卷积走的是 `esp_nn_conv_s8_ansi`（纯 C）**。换 ESP_TF 2.1.2 + `build_opt.h` 的三个宏（`-DESP_NN -DCONFIG_NN_OPTIMIZED -DARCH_ESP32_S3`）理论上可压到 0.3~0.5 s。
 
@@ -133,9 +149,11 @@ Blue_R
 
 | 识别结果 | 依次发送 |
 |---|---|
-| `Blue_L` | `L\n` × `L_TIMES`（现 5） → `F\n` × `LF_TIMES`（现 50），每条间隔 `STEP_MS` = 100 ms |
-| `Blue_R` | `R\n` × `R_TIMES`（现 5） → `F\n` × `RF_TIMES`（现 50），每条间隔 100 ms |
+| `Blue_L` | `L\n` × `L_TIMES`（现 90） → `F\n` × `LF_TIMES`（现 900），每条间隔 `STEP_MS` = 7 ms |
+| `Blue_R` | `R\n` × `R_TIMES`（现 90） → `F\n` × `RF_TIMES`（现 900），每条间隔 7 ms |
 | `None` | 不发任何东西 |
+
+另外两个方向还有：STM32 → ESP32 每 **250 ms** 的 `hi` 心跳（`tp` 后暂停，收到上面的 `OK` 才恢复）；ESP32 模式下动作变化时 STM32 回 `L/R/F/S` 运行日志。STM32 收到不认识的行一律忽略。
 
 ### ESP32 → PC（USB，仅调试）
 
@@ -166,10 +184,10 @@ Blue_R
       │                                            │
       │  move_side(x) → Blue_L / Blue_R / None      │
       │                                            │
-      │  Blue_L → 发 L×5 → F×50                     │
-      │  Blue_R → 发 R×5 → F×50                     │
+      │  Blue_L → 发 L×90 → F×900                   │
+      │  Blue_R → 发 R×90 → F×900                   │
       │  None   → 不发                               │
-      │           （每条隔 100 ms）                  │
+      │           （每条隔 7 ms，发完回 OK）          │
       └──────────────────┬─────────────────────────┘
                          │  UART1（TX=43）
                          ▼
@@ -181,12 +199,12 @@ Blue_R
 ### 时序
 
 1. **上电**：挂 SD、打开 `/rec.log`、初始化相机与模型，然后停在 `loop()` 等串口。
-2. **下位机发 `tp`**（以 `\n` 结尾）。
+2. **下位机发 `tp`**（以 `\n` 结尾）——STM32 只在 **ESP32 模式（SWF=+100）** 下按 KEY2 才发 `tp`；发完暂停心跳等 `OK`。
 3. **ESP32 拍一张**：取帧 → letterbox → 推理 → 双类解码 → 画框 → `fmt2jpg` → 存图（约 10 KB/张，quality 80）。耗时约 1–2 秒。
 4. **判左右**：`move_side(zone2_run())`。
-5. **发指令**：`Blue_L` 先发 `L_TIMES` 个 `L` 再发 `LF_TIMES` 个 `F`；`Blue_R` 同理用 `R`；`None` 不发。每条间隔 100 ms。
+5. **发指令**：`Blue_L` 先发 `L_TIMES` 个 `L` 再发 `LF_TIMES` 个 `F`；`Blue_R` 同理用 `R`；`None` 不发。每条间隔 7 ms；整轮结束后回 `OK`，STM32 恢复心跳。
 6. **调试输出**：同时往 USB 打一行结果（不接电脑也无妨）。
-7. 下位机执行完动作，再发下一个 `tp`。
+7. 下位机执行完动作，再按 KEY2 发下一个 `tp`。
 
 ---
 
@@ -195,7 +213,8 @@ Blue_R
 | 文件 | 内容 |
 |---|---|
 | `/sdcard/z00000.jpg`、`z00001.jpg`… | 每个 `tp` 一张，带蓝/红框，约 10 KB |
-| `/sdcard/rec.log` | **入站**：下位机发来的非 `tp` 内容，逐行追加（行尾 CRLF） |
+| `/sdcard/rec.log` | **入站**：下位机发来的内容（含被执行的**有效 `tp`** 和运行日志 `L/R/F/S`），逐行追加（行尾 CRLF） |
+| `/sdcard/hb.log` | **心跳**：合并存卡，每行 `毫秒 hi*次数`（如 `123456 hi*100`），时间戳是这一批最后一条 `hi` 的 `millis()` |
 | `/sdcard/out.log` | **出站**：识别结果 + 实际发给下位机的指令，每行 `毫秒 内容`，整轮 flush 一次 |
 
 **注意**：`z*` 的编号计数器不持久化，每次上电从 0 重新开始，会覆盖同名旧图。
@@ -206,97 +225,133 @@ Blue_R
 
 ## 7. 编译与烧录
 
-`arduino-cli.exe` 就在 `识别模型/` 下。
+`arduino-cli.exe` 就在 `ESP32/识别模型/` 下。
 
 ```powershell
-$env:ARDUINO_DIRECTORIES_DATA = "E:\tools\arduino-data"   # esp32 core / 库装在这里
-$cli = "E:\Robot_Vision_Redo\识别模型\arduino-cli.exe"
+$cli = "D:\乙组算法重写\ESP32\识别模型\arduino-cli.exe"
 $fqbn = "esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=opi,FlashSize=16M,PartitionScheme=custom"
-$sk = "E:\Robot_Vision_Redo\识别模型\zone2_detect"
+$sk = "D:\乙组算法重写\ESP32\识别模型\zone2_detect"
 
-& $cli compile --fqbn $fqbn --build-path E:\Robot_Vision_Redo_build $sk
-& $cli upload -p COM9 --fqbn $fqbn --build-path E:\Robot_Vision_Redo_build $sk
+& $cli compile --fqbn $fqbn $sk
+& $cli upload -p COM4 --fqbn $fqbn $sk
 ```
 
 `-p` 后面换成板子枚举出来的 COM 口（原生 USB 口，`USB 串行设备 (COMx)`）。
-`--build-path` 放在仓库外，编译产物不会弄脏仓库。
+`--build-path` 放在仓库外，编译产物不会弄脏仓库（这台机器 core/库在默认目录；另一台机器需 `$env:ARDUINO_DIRECTORIES_DATA = "E:\tools\arduino-data"`）。
+
+### STM32（本机无 Keil，用 arm-none-eabi-gcc）
+
+- 工具链：`Arm.GnuArmEmbeddedToolchain` 14.2（`winget install Arm.GnuArmEmbeddedToolchain`）
+- HAL 驱动来自参考仓库 `robocon/work/Drivers`（放工作区 `refrepo/`，不进本仓库）
+- 构建产物在工作区 `stm32build/`：`firmware.bin` / `firmware.hex` / `firmware.elf`
+- 烧录走串口 bootloader：**BOOT0=1 复位**，CH340 TX→PA10、RX→PA9（115200 8N1）
+
+```powershell
+python -m stm32loader -p COM6 -b 115200 -e -w firmware.bin -v
+```
+
+烧完 **BOOT0=0 复位**运行（这块克隆板 bootloader 的 Go 命令不生效）。
 
 ---
 
-## 8. STM32F103C8T6 手柄触发 ESP32 拍照
+## 8. STM32 双状态：遥控 / ESP32
 
-`PS2/PS2_ESP32_Trigger.c/.h` 是 STM32F1 HAL 侧代码。它按资料中的接线读取 PS2 数字模式数据，并在 R1 每次从松开变为按下时返回一次事件，避免按住期间重复发送。
+STM32 一套程序两种模式，由**遥控 SWF 拨杆（SBUS CH10）**决定：
+
+| SWF（CH10） | 模式 | 行为 |
+|---|---|---|
+| −100（默认，值 < 992） | 遥控模式 | 摇杆 / SWC（CH7 舵机）控制底盘，`control.c` 原逻辑；KEY2 无效 |
+| +100（值 > 992） | ESP32 模式 | 遥控摇杆忽略；底盘只听 ESP32 的 `L/R/F`；舵机停止响应 |
+
+- 模式切换需**连续 3 帧**确认；上电默认遥控，SWF 已在 +100 时约 3 帧后进 ESP32 模式。
+- 切换瞬间执行 `Chassis_Stop()` + `Servo_Stop()`；切回遥控时摇杆要重新回中 3 帧才 armed。
+- SBUS 丢帧 / failsafe 不会用旧通道值误切换；遥控模式下仍是 50 ms 超时停车。
 
 ### 接线与串口
 
 | 用途 | STM32F103C8T6 引脚 |
 |---|---|
-| PS2 CLK / ATT / CMD / DAT | PA11 / PA12 / PA13 / PA14 |
+| 接收机 SBUS 信号 → USART1_RX | PA10 |
 | STM32 USART2_TX → ESP32 UART1_RX | PA2 → GPIO44 |
+| STM32 USART2_RX ← ESP32 UART1_TX | PA3 ← GPIO43 |
 | 共地 | STM32 GND 与 ESP32 GND 相连 |
 
-USART2 在 CubeMX 中配置为 **115200、8 数据位、无校验、1 停止位**。PA13/PA14 同时是 SWDIO/SWCLK；该示例为匹配资料接线会关闭 SWD。若需要 ST-Link 在线调试，请把 PS2 的 CMD、DAT 改接到其他空闲 GPIO，并同步修改源文件中的引脚定义及初始化。
+| 串口 | 配置 |
+|---|---|
+| USART1（接收机） | **100000、8 数据位、偶校验、2 停止位**，RX IT + IDLE（`sbus.c`） |
+| USART2（ESP32） | **115200、8N1** |
+
+SBUS 是**反相信号**，STM32F103 没有硬件反相，PA10 前面需要反相电路（接收机若已自带反相则直连）。
+
+### SBUS 帧与通道
+
+```
+字节 0      : 0x0F 帧头
+字节 1..22  : 16 个通道 × 11 位（小端位流）
+字节 23     : 标志位（bit0/1 = CH17/18，bit2 = 丢帧，bit3 = failsafe）
+字节 24     : 0x00 帧尾
+```
+
+- **CH12（KEY2）**：位偏移 `11×11 = 121`，以 **1024** 为界判断按下；**仅 ESP32 模式下**按下时产生一次 `tp` 事件。
+- **CH10（SWF）**：以 **992** 为界判断模式（见上）。
+
+### 心跳与 tp
+
+- STM32 每 **250 ms** 发一行 `hi\n`（两种模式都发）；ESP32 回 `OK\r\n`。STM32 收到不认识的行一律忽略。
+- ESP32 模式下按 KEY2：STM32 发 `tp\n` 并**暂停心跳**，直到收到 ESP32 的 `OK`（ESP32 拍完照、发完指令后才回）再恢复。
+- 运行日志：ESP32 模式下动作状态变化时 STM32 发一行 `L/R/F/S`，ESP32 写进 `/rec.log`。
 
 ### 接入 `main.c`
 
-将 `.c/.h` 加入 STM32 HAL 工程，并在 `MX_USART2_UART_Init()` 后初始化。主循环调用 `PS2_ESP32_PollR1()`，事件成立时发带换行符的 `tp\n`（ESP32 端按 `\n` 分帧）：
-
 ```c
-#include "PS2_ESP32_Trigger.h"
-#include "usart.h"
+#include "Chassis_Command.h"
+#include "control.h"
+#include "motor.h"
+#include "sbus.h"
+#include "servo.h"
 
-/* MX_GPIO_Init() 和 MX_USART2_UART_Init() 已由 CubeMX 生成 */
-PS2_ESP32_Init();
+Motor_Init();
+Servo_Init();
+Control_Init();
+SBUS_Init();
+END_ChassisCommand_Init(&huart2);
 
-while (1) {
-    if (PS2_ESP32_PollR1()) {
-        static uint8_t command[] = {'t', 'p', '\n'};
-        if (HAL_UART_Transmit(&huart2, command, sizeof(command), 100U) != HAL_OK) {
-            Error_Handler();
-        }
+while (1)
+{
+    const uint32_t now = HAL_GetTick();
+    const SBUS_State receiver = SBUS_GetState();
+    Control_Update(now, &receiver);
+    if (Control_TakeKey2())
+    {
+        END_ChassisCommand_SendTp();
     }
-    HAL_Delay(10U);
+    END_ChassisCommand_Poll();
 }
 ```
-
-`PS2_ESP32_PollR1()` 使用 DWT 周期计数器生成 PS2 时序延时；按约 10 ms 周期轮询即可。
 
 ---
 
-## 9. ESP32 底盘指令控制
+## 9. ESP32 链路：指令 / 心跳 / 日志
 
-`END/Chassis_Command.c/.h` 是 STM32F103C8T6 + HAL 的 USART2 接收模块，复用参考底盘代码的 `Chassis_Drive()` / `Chassis_Stop()` 接口。USART2 配置为 **115200、8N1**，ESP32 TX 接 STM32 PA3（USART2_RX），并连接共地。
+`STM32/END/Chassis_Command.c/.h` 是 STM32F103C8T6 + HAL 的 USART2 链路模块。
 
 | USART2 收到的整行 | 动作 |
 |---|---|
-| `L\n` | 原地左转 |
-| `R\n` | 原地右转 |
-| `F\n` | 向前行驶 |
+| `L\n` | 原地左转（仅 ESP32 模式） |
+| `R\n` | 原地右转（仅 ESP32 模式） |
+| `F\n` | 向前行驶（仅 ESP32 模式） |
+| `OK` | 心跳暂停中 → 恢复心跳 |
+| 其他任意行 | 忽略（不做任何处理） |
 
-参考底盘实现中，`Chassis_Drive()` 的正 `right_turn` 表示顺时针，因此左转使用负旋转量。电机占空比上限沿用参考代码的 **40%**。指令每次收到后持续执行；超过 300 ms 未收到新指令，或收到无效行（空行也算）时停车。ESP32 当前每 100 ms 重发动作字符，能够保持动作持续并满足超时保护。
+- `Chassis_Drive()` 的正 `right_turn` 是顺时针，所以左转用负旋转量；占空比上限 **40%**。
+- 每条 `L/R/F` 刷新 300 ms 超时；超时停车并回一行 `S`。无效行不再触发停车。
+- 仅 ESP32 模式下、动作状态变化时回一行运行日志 `L/R/F/S`。
+- 每 250 ms 发一行 `hi\n` 心跳；`END_ChassisCommand_SendTp()` 发 `tp\n` 并暂停心跳。
+- 模式切换（`Control_IsEsp32Mode()` 变化）时模块自动停车并清掉残留指令状态。
 
 ### 接入主循环
 
-将 `END/Chassis_Command.c/.h` 加入 STM32 HAL 工程，并确保工程中包含参考仓库的 `chassis.c/.h`、`motor.c/.h`。在 USART2 和电机完成初始化后启动模块，在主循环持续轮询：
-
-```c
-#include "Chassis_Command.h"
-#include "usart.h"
-
-/* MX_USART2_UART_Init() 与 Motor_Init() 已完成 */
-if (END_ChassisCommand_Init(&huart2) != HAL_OK) {
-    Error_Handler();
-}
-
-while (1) {
-    const HAL_StatusTypeDef status = END_ChassisCommand_Poll();
-    if ((status != HAL_OK) && (status != HAL_TIMEOUT)) {
-        Error_Handler();
-    }
-}
-```
-
-`END_ChassisCommand_Poll()` 每次最多等待 1 ms 接收一个字节；正常无数据时返回 `HAL_TIMEOUT`，这是轮询中的预期状态。
+同第 8 节 `main.c`：`END_ChassisCommand_Poll()` 每个主循环调用一次；每次最多等 1 ms 接收一个字节，无数据时返回 `HAL_TIMEOUT`（正常）。
 
 ---
 
@@ -333,8 +388,8 @@ while (1) {
 ### 10.3 流水线（训练 + 导出 + 手术 + 打包，3 条命令，全默认参数）
 
 ```powershell
-cd E:\Robot_Vision_Redo\识别模型\weight
-$py = E:\robot_vision\.venv\Scripts\python.exe
+cd D:\乙组算法重写\ESP32\识别模型\weight
+$py = D:\robot_vision\.venv\Scripts\python.exe
 
 $py 训练与导出\train_lit.py --epochs 45     # ① 训练 → runs/zone2_lit/weights/best.pt
 $py 训练与导出\fix_depthwise.py             # ② 手术 → zone2_lit_full.tflite → zone2_lit.tflite
