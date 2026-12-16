@@ -94,13 +94,30 @@ def rgb565_roundtrip(rgb: np.ndarray) -> np.ndarray:
 
 
 def letterbox_firmware(rgb: np.ndarray) -> np.ndarray:
-    """固件 fillInput 的整数最近邻 + 上下灰边；返回 128×128 RGB（uint8）。"""
+    """固件 fillInput 的整数面积平均 + 上下灰边；返回 128×128 RGB（uint8）。
+
+    与 zone2_detect.cpp 的 fillInput() 对齐：
+      320×240 缩到 128×96，每个目标像素取它覆盖的源像素块求均值
+      （5/6/5 位原值整数求和，再 *255//n//31、*255//n//63 扩张）；
+      上下各补 PAD=16 行灰 114。
+    """
     h, w = rgb.shape[:2]
     sh = IN * h // w
+    r5 = rgb[..., 0] >> 3
+    g6 = rgb[..., 1] >> 2
+    b5 = rgb[..., 2] >> 3
     canvas = np.full((IN, IN, 3), GRAY, np.uint8)
-    rows = np.arange(sh) * h // sh
-    cols = np.arange(IN) * w // IN
-    canvas[PAD:PAD + sh] = rgb[rows][:, cols]
+    for y in range(sh):
+        sy0, sy1 = y * h // sh, (y + 1) * h // sh
+        for x in range(IN):
+            sx0, sx1 = x * w // IN, (x + 1) * w // IN
+            n = (sy1 - sy0) * (sx1 - sx0)
+            R = int(r5[sy0:sy1, sx0:sx1].sum())
+            G = int(g6[sy0:sy1, sx0:sx1].sum())
+            B = int(b5[sy0:sy1, sx0:sx1].sum())
+            canvas[PAD + y, x] = (R * 255 // n // 31,
+                                  G * 255 // n // 63,
+                                  B * 255 // n // 31)
     return canvas
 
 

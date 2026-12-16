@@ -1,6 +1,12 @@
+# Python 缓存
+__pycache__/
+*.pyc
+
 # detect.py 默认输出目录
 runs/
-__pycache__/
+
+# 训练产物（体积大、可重新生成）
+识别模型/weight/runs/
 
 # 备份文件
 *.bak
