@@ -22,7 +22,7 @@ ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理
 | 目录 | 文件 | 行数 | 跑在哪 | 干什么 |
 |---|---|---|---|---|
 | `ESP32/识别模型/` | `zone2_detect.cpp` | 167 | ESP32 | 相机、推理、画框、存图、输出两类检测结果。对外 `zone2_init()`、`zone2_run()`、`zone2_line_blue/red()` |
-| `ESP32/识别模型/` | `detect.py` | 85 | **PC（可选）** | 同一模型的 PC 版推理，读板子拍的 `z*.jpg` 出框与左右判定。**不进固件**，用于答辩演示 / 板端对照 |
+| `ESP32/识别模型/` | `detect.py` | 327 | **PC（可选）** | 同一模型的 PC 版推理（拍照 / 单张 / 目录 / `--parity` 对板端 int8），**不进固件**，用于答辩演示 / 板端对照 |
 | `ESP32/上位机和下位机通信/` | `Evidence_Save.cpp` | 102 | ESP32 | **主程序**：串口收发、`tp` / `hi` / 运行日志处理、发指令 |
 | `ESP32/决策方案/` | `Move.cpp` | 8 | ESP32 | **决策**：`move_side(x)` 判蓝区在左还是右->小车往左还是往右 |
 | `STM32/Core/` | `Inc/` + `Src/` | — | STM32 | 参考仓库 `robocon/work/Core` 的固件源码 + 双模式改动（`control.c`：CH10 模式切换 / CH12 KEY2；`main.c` 主循环；`sbus.c` SBUS 解析） |
@@ -57,14 +57,15 @@ ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理
 
 ## 3. 模型规格
 
-**模型来源（2026-12-13 本机重训）**：`weight/best.pt` → ultralytics int8 导出（`export_int8_from_pt.py` 同款调用）→ `fix_depthwise.py` → `weight/zone2_lit.tflite`（2,897,904 B）→ `pack_model.py` → `zone2_model_data.cpp`。完整环境与命令见第 10 节。
+**模型来源（当前模型 `zone2_yolov8n_128`，队友机器重训）**：`weight/zone2_yolov8n_128_best.pt` → int8 导出 → `weight/zone2_yolov8n_128_int8.tflite` → `pack_model.py` → `zone2_model_data.cpp`（当前模型无 depthwise 卷积，不需要 `fix_depthwise.py`）。完整环境与命令见第 10 节。
 
 | 项 | 值 |
 |---|---|
-| 训练数据 | `dataset/zone2_lit`（1358 训练 / 205 验证） |
-| 训练配置 | imgsz=128、45 epochs、batch=8、amp=False，耗时 **17.3 分钟**（MX250） |
-| 验证集成绩 | **mAP50 = 0.9821**、mAP50-95 = 0.9136、精确率 0.9302、召回 0.9861 |
-| 模型文件 | `weight/best.pt`（5,418,906 B）→ `zone2_model_data.cpp`（15.2 MB 文本） |
+| 训练数据 | `dataset/zone2_mix`（不在仓库内；1910 训练 / 470 验证） |
+| 训练配置 | imgsz=128、80 epochs、batch=32、amp=False |
+| 验证集成绩 | best epoch 64（按 fitness）：**mAP50 = 0.9942**、mAP50-95 = 0.9676、精确率 0.9908、召回 0.9977 |
+| 模型文件 | `weight/zone2_yolov8n_128_best.pt`（6,200,746 B）→ `zone2_model_data.cpp`（16,717,602 B 文本） |
+| 旧模型 | `weight/best.pt`（zone2_lit，1358/205 训练、mAP50 0.9821）+ `zone2_lit.tflite` 仍保留在仓库 |
 
 | 项 | 值 |
 |---|---|
@@ -74,7 +75,7 @@ ESP32-S3-EYE 独立完成全流程：下位机发 `tp` → 拍图做 YOLO 推理
 | 类别 | 行 4 = 类别 0（`CH_BLUE`），行 5 = 类别 1（`CH_RED`）；`tp` 实测确认行 4 是蓝 |
 | 置信度门 | 蓝 `CONF_BLUE = 0.35`、红 `CONF_RED = 0.45`（沿用旧版实测值） |
 | arena | 实测 330 KB，给 1 MB（PSRAM） |
-| 算子 | 17 个，`MicroMutableOpResolver<17>`，逐条 `Add*` |
+| 算子 | 注册 17 种（`MicroMutableOpResolver<17>`，逐条 `Add*`）；当前模型实际用到 14 种，DepthwiseConv2D / BatchMatMul / Split 只是预留 |
 
 **预处理**：QVGA 320×240 RGB565 → 等比 letterbox 到 128×96，上下各补 16 行灰边（**灰值 114**，ultralytics 约定）。缩放必须用**面积平均**（等价 `cv2.INTER_AREA`，逐目标像素覆盖的源矩形取均值）。
 **后处理**：每个类别取 int8 最高分的 anchor，反量化出 `cx,cy,w,h`，再把归一化坐标映射回 320×240（横向 ×2.5；纵向先减 16 再 ×2.5），画 1 像素框：蓝 `0x001F`、红 `0xF800`。
@@ -361,33 +362,46 @@ while (1)
 
 训练和模型转换成 `.tflite` 在**电脑**上做（赛规允许），板端只跑转换后的 int8 模型。
 
-### 10.1 版本（实测环境，**不要换**）
+### 10.1 版本（生成当前模型的环境，队友机器 E:）
 
 | 件 | 版本 |
 |---|---|
-| Python | 3.12.10（`D:\robot_vision\.venv`） |
-| torch / torchvision | 2.7.1+cu126 / 0.22.1+cu126 |
-| ultralytics | **8.4.82** |
-| tensorflow / tf_keras | 2.21.0 / 2.21.0 |
-| onnx / onnx2tf | 1.23.2 / 1.28.8 |
-| onnxruntime / ai-edge-litert | 1.32.0 / 2.4.0 |
-| numpy / opencv-python | 2.5.5 / 5.1.0.95 |
-| flatbuffers / pyserial | 25.12.19 / 3.5 |
+| Python | 3.11.15（`E:\robot_vision\.venv`） |
+| torch / torchvision | 2.12.1+cpu / 0.27.1+cpu |
+| ultralytics | **8.4.78** |
+| tensorflow / tf_keras | 2.19.1 / 2.19.0 |
+| onnx / onnx2tf | 1.22.0 / 1.28.8 |
+| onnxruntime / ai-edge-litert | 1.32.0 / 2.4.1 |
+| numpy / opencv-python | 2.1.3 / 4.13.0.92 |
+| flatbuffers / pyserial | 26.12.11 / 3.5 |
 
-⭐ **这几个版本钉死是有原因的**：`ultralytics 8.4.82` + `tensorflow 2.21.0` + `onnx2tf 1.28.8` 这一组才能产出 `*_full_integer_quant.tflite`（全整数 int8）。换版本经常只产出 `dynamic_range_quant`（int8 权重 + float 激活），**TFLM 直接拒收**，表现为板子启动即 abort 重启。
+⭐ **导出 int8 时注意**：要确认产出的是 `*_full_integer_quant.tflite`（全整数 int8，输入输出都是 int8）。如果只拿到 `dynamic_range_quant`（int8 权重 + float 激活），**TFLM 会拒收**，表现为板子启动即 abort 重启。仓库这份模型实测输入 `[1, 128, 128, 3] int8`、输出 `[1, 6, 336] int8`。
 
-### 10.2 本机训练耗时（参考）
+### 10.2 当前模型（zone2_yolov8n_128）的生成命令
 
-| 项 | 值 |
-|---|---|
-| GPU | NVIDIA GeForce MX250（2 GB 显存） |
-| 配置 | imgsz=128、45 epochs、batch=8、amp=False、workers=2 |
-| 耗时 | **17.3 分钟** |
-| 结果 | mAP50 **0.9821**、mAP50-95 0.9136、精确率 0.9302、召回 0.9861 |
+当前权重来自 `zone2_v8n128`（`dataset/zone2_mix`，imgsz=128、80 epochs、batch=32、amp=False），best checkpoint 存在 `weight/zone2_yolov8n_128_best.pt`。需要从 `.pt` 重导或重新打包时，在仓库根目录执行：
 
-显存占用约 420 MiB，2 GB 显卡足够；换更强的显卡只需改 `--device`。
+```powershell
+$repo = "D:\乙组算法重写"                                   # 改成你的仓库路径
+$data = "D:\robot_vision\dataset\zone2_mix\data.yaml"      # 训练数据不在仓库里，改成自己的路径
+$py   = "D:\robot_vision\.venv\Scripts\python.exe"
+$w    = "$repo\ESP32\识别模型\weight"
 
-### 10.3 流水线（训练 + 导出 + 手术 + 打包，3 条命令，全默认参数）
+# 从 .pt 导出全整数 int8
+& $py "$w\训练与导出\export_int8_from_pt.py" `
+    --pt "$w\zone2_yolov8n_128_best.pt" `
+    --data $data --imgsz 128 `
+    --out "$w\zone2_yolov8n_128_int8.tflite"
+
+# 打包成 C 数组（默认输出到 ..\zone2_model_data.cpp / .h）
+& $py "$w\训练与导出\pack_model.py" --model "$w\zone2_yolov8n_128_int8.tflite"
+```
+
+- 当前 YOLOv8n 模型不含分组卷积 / `DEPTHWISE_CONV_2D`，**不需要**跑 `fix_depthwise.py`（它是给 `train_lit.py` 的 yolo11 模型用的）。
+- 仓库里的 `weight/训练与导出/train_lit.py` 是早先 `zone2_lit` + yolo11n 的训练脚本（默认合并 `zone2_lit_synth` + `zone2_lit_real_aug`，yolo11n 起点、40 epochs、batch=8）；不是生成当前 `zone2_yolov8n_128` 用的配置，不要误当成本模型的复现命令。
+- 重新打包后必须重新编译烧录，模型是编译期嵌进固件的。
+
+### 10.3 旧模型（zone2_lit / yolo11n）流水线（保留参考）
 
 ```powershell
 cd D:\乙组算法重写\ESP32\识别模型\weight
@@ -398,33 +412,20 @@ $py 训练与导出\fix_depthwise.py             # ② 手术 → zone2_lit_full
 $py 训练与导出\pack_model.py                # ③ 打包 → ..\zone2_model_data.cpp + .h
 ```
 
-需要从现成 `.pt` 单独导出（不重新训练）时用第 ② 步的替代入口：
+`fix_depthwise.py` 只改这一个 op：filter 重排成 `[1,3,3,128]` + 换成 `DEPTHWISE_CONV_2D` + 沿用原 stride/padding/激活。bias 和 per-channel 量化参数不动。实测改完 op 数不变、文件从 2,898,387 → 2,897,904 B。
 
-```powershell
-$py 训练与导出\export_int8_from_pt.py `
-    --pt best.pt --data dataset\zone2_lit\data.yaml `
-    --imgsz 128 --out zone2_lit_full.tflite
-```
-
-**第 ③ 步之后必须重新编译烧录**，模型是编译期嵌进固件的。
-
-### 10.4 目录约定（脚本已全部改成相对路径）
+### 10.4 目录约定
 
 ```
 weight/
-├─ best.pt              训练产物
-├─ yolo11n.pt           迁移学习起点（官方预训练权重）
-├─ zone2_lit.tflite     导出的 int8 模型
-├─ zone2_lit_full.tflite  手术前中间件（生成物）
-├─ runs/                训练日志与 checkpoint（生成物）
-├─ dataset/             数据集（需自行放入，见下）
-└─ 训练与导出/          四个脚本
+├─ zone2_yolov8n_128_best.pt      当前模型权重
+├─ zone2_yolov8n_128_int8.tflite  当前模型 int8
+├─ best.pt                       旧模型权重（zone2_lit 用，保留）
+├─ yolo11n.pt                    旧模型迁移学习起点（官方预训练权重）
+├─ zone2_lit.tflite              旧模型 int8
+├─ runs/                         训练日志与 checkpoint（生成物）
+├─ dataset/                      数据集（需自行放入）
+└─ 训练与导出/                   四个脚本
 ```
 
-**数据集**：`train_lit.py` 默认读 `weight/dataset/zone2_lit`（1358 训练 / 205 验证，含 `data.yaml`）。要完整复现，把原数据集复制到这里；只做推理则不需要。
-
-### 10.5 为什么导出后必须跑 `fix_depthwise.py`
-
-yolo11 注意力块里有一个分组卷积，onnx2tf 会导出成普通 `CONV_2D`（filter 形状 `[128,3,3,1]`）。TFLite 的 XNNPACK 能算，但 **TFLM 的参考卷积会撞断言 `input_depth(128) != filter.dim3(1)` → abort() 重启**。
-
-`fix_depthwise.py` 只改这一个 op：filter 重排成 `[1,3,3,128]` + 换成 `DEPTHWISE_CONV_2D` + 沿用原 stride/padding/激活。bias 和 per-channel 量化参数不动。实测改完 op 数不变、文件从 2,898,387 → 2,897,904 B。
+**数据集**：`train_lit.py` 默认读 `weight/dataset/zone2_lit`（1358 训练 / 205 验证，含 `data.yaml`）；当前模型的 `zone2_mix`（1910 / 470）不在仓库里。只做推理则不需要。
